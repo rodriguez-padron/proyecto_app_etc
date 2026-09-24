@@ -1,0 +1,7 @@
+id_estacion,start_date,end_date,n_records,includes_2025_12_31
+INIA Glencoe,2016-11-01,2025-11-03,1596,False
+INIA La Estanzuela,1965-07-01,2025-12-31,21963,True
+INIA La Magnolia,1990-01-01,2025-12-31,13125,True
+INIA Las Brujas,1987-07-01,2025-12-31,14042,True
+INIA Salto Grande,1980-07-01,2025-12-31,16401,True
+INIA Treinta y Tres,1972-09-01,2025-12-31,18446,True

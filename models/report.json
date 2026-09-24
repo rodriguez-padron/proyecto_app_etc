@@ -1,0 +1,104 @@
+{
+  "ETC_RF": {
+    "features": [
+      "latitud",
+      "longitud",
+      "altitud",
+      "temp_max",
+      "temp_min",
+      "hr_media",
+      "viento",
+      "rad_solar",
+      "vpd",
+      "doy_sin",
+      "doy_cos",
+      "year",
+      "daylength",
+      "ra"
+    ],
+    "cv_strategy": "GroupKFold(n_splits=6, n_groups=6)",
+    "folds_total": 6,
+    "rmse_cv_mean": 0.3834823519360622,
+    "mae_cv_mean": 0.2487971076961982,
+    "r2_cv_mean": 0.9410122091227152,
+    "n_groups": 6,
+    "unique_stations": [
+      "INIA Glencoe",
+      "INIA La Estanzuela",
+      "INIA La Magnolia",
+      "INIA Las Brujas",
+      "INIA Salto Grande",
+      "INIA Treinta y Tres"
+    ]
+  },
+  "RAIN_RF": {
+    "features": [
+      "latitud",
+      "longitud",
+      "altitud",
+      "temp_max",
+      "temp_min",
+      "hr_media",
+      "viento",
+      "rad_solar",
+      "vpd",
+      "doy_sin",
+      "doy_cos",
+      "year",
+      "daylength",
+      "ra"
+    ],
+    "cv_strategy": "GroupKFold(n_splits=6, n_groups=6)",
+    "folds_total": 6,
+    "folds_auc_valid": 6,
+    "folds_f1_valid": 6,
+    "roc_auc_cv_mean": 0.8022890822164697,
+    "pr_auc_cv_mean": 0.5981097049399167,
+    "brier_cv_mean": 0.14095299098042766,
+    "f1_cv_mean": 0.5438309758537444,
+    "n_groups": 6,
+    "unique_stations": [
+      "INIA Glencoe",
+      "INIA La Estanzuela",
+      "INIA La Magnolia",
+      "INIA Las Brujas",
+      "INIA Salto Grande",
+      "INIA Treinta y Tres"
+    ],
+    "note": "Si folds válidos < total, hubo test sin ambas clases en algunos splits."
+  },
+  "EVAP_TANQUE_RF": {
+    "features": [
+      "evap_piche",
+      "temp_max",
+      "temp_min",
+      "hr_media",
+      "viento",
+      "rad_solar",
+      "vpd",
+      "latitud",
+      "longitud",
+      "altitud",
+      "doy_sin",
+      "doy_cos",
+      "year",
+      "daylength",
+      "ra"
+    ],
+    "cv_strategy": "GroupKFold(n_splits=6, n_groups=6)",
+    "folds_total": 6,
+    "rmse_cv_mean": 16.70753737836802,
+    "mae_cv_mean": 1.845844550185137,
+    "r2_cv_mean": -2.278534522591447,
+    "n_groups": 6,
+    "unique_stations": [
+      "INIA Glencoe",
+      "INIA La Estanzuela",
+      "INIA La Magnolia",
+      "INIA Las Brujas",
+      "INIA Salto Grande",
+      "INIA Treinta y Tres"
+    ]
+  },
+  "trained_at": "2026-02-23 22:54"
+}

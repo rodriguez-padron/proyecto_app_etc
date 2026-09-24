@@ -1,0 +1,28 @@
+{
+  "rows_clean": 25147,
+  "periodo": {
+    "min": "1965-07-01",
+    "max": "2025-08-03"
+  },
+  "n_estaciones": 2,
+  "duplicates_station_date": 0,
+  "rain_rate_overall": 0.7059516794342958,
+  "rain_rate_by_station": {
+    "INIA LE": 1.0,
+    "INIA TG": 0.218
+  },
+  "precip_summary": [
+    {
+      "id_estacion": "INIA LE",
+      "zero": 0,
+      "pos": 4235,
+      "nan": 17714
+    },
+    {
+      "id_estacion": "INIA TG",
+      "zero": 1996,
+      "pos": 557,
+      "nan": 645
+    }
+  ]
+}

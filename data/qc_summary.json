@@ -1,0 +1,43 @@
+{
+  "rows_raw": 25148,
+  "rows_clean": 6749,
+  "periodo": {
+    "min": "1965-07-02",
+    "max": "2025-08-03"
+  },
+  "n_estaciones": 2,
+  "duplicates_station_date": 15227,
+  "weird_strings_per_col": {
+    "altitud": 1,
+    "latitud": 1,
+    "longitud": 1,
+    "temp_max": 1,
+    "temp_min": 1,
+    "hr_media": 1,
+    "viento": 1,
+    "rad_solar": 1,
+    "precip": 250,
+    "evap_piche": 1,
+    "evap_tanque": 1,
+    "etc_penman": 1
+  },
+  "sentinels_per_col": {
+    "altitud": 0,
+    "latitud": 0,
+    "longitud": 0,
+    "temp_max": 887,
+    "temp_min": 885,
+    "hr_media": 678,
+    "viento": 1491,
+    "rad_solar": 652,
+    "precip": 16665,
+    "evap_piche": 6960,
+    "evap_tanque": 1777,
+    "etc_penman": 774
+  },
+  "rain_rate_overall": 0.7042524818491629,
+  "rain_rate_by_station": {
+    "INIA LE": 1.0,
+    "INIA TG": 0.218
+  }
+}

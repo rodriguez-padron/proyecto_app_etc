@@ -1,0 +1,2 @@
+mes,promedio,minimo,maximo,desvio,CV_%,estacion,anio,modo,variable_base,lat,lon,altitud_m,created_at
+ANUAL,3.2708333,0.4,9.0,1.8098642,55.33342957496643,INIA LE,2024,Individual,ETc (Penman),-34.34000015258789,-57.689998626708984,72.0,2025-08-18T09:27:41
