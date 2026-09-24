@@ -1,13 +1,10 @@
 from __future__ import annotations
 
 from pathlib import Path
-import math
-import warnings
-
+import sys
 import numpy as np
 import pandas as pd
-from sklearn.ensemble import RandomForestRegressor, RandomForestClassifier
-from sklearn.linear_model import LinearRegression, LogisticRegression
+
 from sklearn.metrics import (
     mean_squared_error,
     mean_absolute_error,
@@ -16,113 +13,37 @@ from sklearn.metrics import (
     average_precision_score,
     brier_score_loss,
     f1_score,
-    confusion_matrix,
 )
-from sklearn.model_selection import GroupKFold
 
-
-# =========================
-# CONFIG
-# =========================
+# ============================================================
+# PROJECT
+# ============================================================
 PROJECT_DIR = Path(r"C:\proyecto_app_etc")
-DATA_FILE = PROJECT_DIR / "data" / "datos_estaciones.csv"
 OUT_DIR = PROJECT_DIR / "outputs_review"
 OUT_DIR.mkdir(exist_ok=True)
 
-DATE_COL = "fecha"
-STATION_COL = "id_estacion"
-ETO_COL = "etc_penman"   # variable objetivo de ETo en tu base
-RAIN_COL = "precip"
+# Allow imports from C:\proyecto_app_etc
+if str(PROJECT_DIR) not in sys.path:
+    sys.path.insert(0, str(PROJECT_DIR))
 
-RANDOM_STATE = 42
+# IMPORTANT:
+# Reuse the SAME preprocessing, features, RF hyperparameters and
+# LOSO splitting functions as the operational model.
+from src.data_processor import load_and_clean
+from src.model_trainer import (
+    features_targets,
+    _build_pipelines,
+    _splits_for_task,
+    _proba_class_one,
+)
+
 N_SPLITS = 6
 
-warnings.filterwarnings("ignore")
 
-
-# =========================
-# UTILITIES
-# =========================
-def extraterrestrial_radiation_mj(lat_deg: np.ndarray, doy: np.ndarray) -> np.ndarray:
-    """
-    FAO-56 extraterrestrial radiation (Ra) in MJ m-2 d-1
-    """
-    lat_rad = np.radians(lat_deg)
-    dr = 1 + 0.033 * np.cos((2 * np.pi / 365) * doy)
-    delta = 0.409 * np.sin((2 * np.pi / 365) * doy - 1.39)
-    ws = np.arccos(np.clip(-np.tan(lat_rad) * np.tan(delta), -1.0, 1.0))
-    gsc = 0.0820  # MJ m-2 min-1
-
-    ra = (
-        (24 * 60 / np.pi)
-        * gsc
-        * dr
-        * (
-            ws * np.sin(lat_rad) * np.sin(delta)
-            + np.cos(lat_rad) * np.cos(delta) * np.sin(ws)
-        )
-    )
-    return ra
-
-
-def hargreaves_samani_eto(df: pd.DataFrame) -> np.ndarray:
-    """
-    Hargreaves-Samani baseline.
-    Uses Ra converted from MJ m-2 d-1 to equivalent evaporation via 0.408.
-    """
-    tmax = df["temp_max"].to_numpy()
-    tmin = df["temp_min"].to_numpy()
-    tmean = (tmax + tmin) / 2.0
-    td = np.maximum(tmax - tmin, 0.0)
-
-    ra_mj = df["ra_mj"].to_numpy()
-    ra_mm = 0.408 * ra_mj
-
-    eto_hs = 0.0023 * (tmean + 17.8) * np.sqrt(td) * ra_mm
-    return eto_hs
-
-
-def safe_roc_auc(y_true: np.ndarray, y_prob: np.ndarray) -> float:
-    if len(np.unique(y_true)) < 2:
-        return np.nan
-    return roc_auc_score(y_true, y_prob)
-
-
-def safe_pr_auc(y_true: np.ndarray, y_prob: np.ndarray) -> float:
-    if len(np.unique(y_true)) < 2:
-        return np.nan
-    return average_precision_score(y_true, y_prob)
-
-
-def add_engineered_features(df: pd.DataFrame) -> pd.DataFrame:
-    out = df.copy()
-
-    out[DATE_COL] = pd.to_datetime(out[DATE_COL], format="%m/%d/%Y", errors="coerce")
-
-    out["tmean"] = (out["temp_max"] + out["temp_min"]) / 2.0
-    out["tdiff"] = (out["temp_max"] - out["temp_min"]).clip(lower=0.0)
-
-    out["doy"] = out[DATE_COL].dt.dayofyear
-    out["sin_doy"] = np.sin(2 * np.pi * out["doy"] / 365.25)
-    out["cos_doy"] = np.cos(2 * np.pi * out["doy"] / 365.25)
-
-    out["ra_mj"] = extraterrestrial_radiation_mj(
-        out["latitud"].to_numpy(), out["doy"].to_numpy()
-    )
-
-    # VPD con hr_media
-    es_tmax = 0.6108 * np.exp((17.27 * out["temp_max"]) / (out["temp_max"] + 237.3))
-    es_tmin = 0.6108 * np.exp((17.27 * out["temp_min"]) / (out["temp_min"] + 237.3))
-    es = (es_tmax + es_tmin) / 2.0
-    ea = es * (out["hr_media"] / 100.0)
-    out["vpd"] = es - ea
-
-    out["rain_occ"] = (out[RAIN_COL] >= 1.0).astype(int)
-
-    return out
-
-
-def regression_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict:
+# ============================================================
+# METRICS
+# ============================================================
+def regression_metrics(y_true, y_pred):
     return {
         "RMSE": float(np.sqrt(mean_squared_error(y_true, y_pred))),
         "MAE": float(mean_absolute_error(y_true, y_pred)),
@@ -130,293 +51,321 @@ def regression_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict:
     }
 
 
-def classification_metrics(
-    y_true: np.ndarray,
-    y_prob: np.ndarray,
-    threshold: float = 0.5,
-    ref_brier: float | None = None,
-) -> dict:
+def classification_metrics(y_true, y_prob, threshold=0.5):
     y_pred = (y_prob >= threshold).astype(int)
-    tn, fp, fn, tp = confusion_matrix(y_true, y_pred, labels=[0, 1]).ravel()
 
-    brier = float(brier_score_loss(y_true, y_prob))
-    out = {
-        "ROC_AUC": float(safe_roc_auc(y_true, y_prob)),
-        "PR_AUC": float(safe_pr_auc(y_true, y_prob)),
-        "Brier": brier,
+    if len(np.unique(y_true)) >= 2:
+        roc = float(roc_auc_score(y_true, y_prob))
+        pr = float(average_precision_score(y_true, y_prob))
+    else:
+        roc = np.nan
+        pr = np.nan
+
+    return {
+        "ROC_AUC": roc,
+        "PR_AUC": pr,
+        "Brier": float(brier_score_loss(y_true, y_prob)),
         "F1": float(f1_score(y_true, y_pred, zero_division=0)),
-        "TN": int(tn),
-        "FP": int(fp),
-        "FN": int(fn),
-        "TP": int(tp),
         "Rainy_pct": float(100 * np.mean(y_true)),
     }
-    if ref_brier is not None and np.isfinite(ref_brier) and ref_brier > 0:
-        out["Brier_skill_vs_climatology"] = float(1 - brier / ref_brier)
-    else:
-        out["Brier_skill_vs_climatology"] = np.nan
-    return out
 
 
-# =========================
-# LOAD AND PREPARE DATA
-# =========================
-df_raw = pd.read_csv(DATA_FILE, sep=";")
-df = add_engineered_features(df_raw)
+# ============================================================
+# LOAD EXACT DATA PIPELINE USED BY THE APPLICATION
+# ============================================================
+print("Loading data with src.data_processor.load_and_clean() ...")
+df = load_and_clean()
+df = df.sort_values(["id_estacion", "fecha"]).reset_index(drop=True)
 
-required_cols = [
-    DATE_COL, STATION_COL, "latitud", "longitud", "altitud",
-    "temp_max", "temp_min", "hr_media", "viento", "rad_solar",
-    RAIN_COL, ETO_COL, "tmean", "tdiff", "doy", "sin_doy", "cos_doy",
-    "ra_mj", "vpd", "rain_occ"
-]
+# ETo dataset: exact target used by model_trainer.py
+df_eto = df[df["etc_penman"].notna()].copy()
 
-df = df.dropna(subset=required_cols).copy()
-df = df.sort_values([STATION_COL, DATE_COL]).reset_index(drop=True)
+# Rainfall dataset: exact binary target prepared by data_processor.py
+df_rain = df[df["lluvia_bin"].notna()].copy()
+df_rain["lluvia_bin"] = df_rain["lluvia_bin"].astype("int8")
 
-# cobertura por estación
+# Same station-validity rule used in model_trainer.py:
+# rainfall LOSO is restricted to stations containing both classes.
+has_pos = df_rain.groupby("id_estacion", observed=True)["lluvia_bin"].apply(
+    lambda s: (s == 1).any()
+)
+has_neg = df_rain.groupby("id_estacion", observed=True)["lluvia_bin"].apply(
+    lambda s: (s == 0).any()
+)
+valid_stations = has_pos[has_pos].index.intersection(has_neg[has_neg].index)
+
+if len(valid_stations) >= 1:
+    df_rain_cv = df_rain[df_rain["id_estacion"].isin(valid_stations)].copy()
+else:
+    df_rain_cv = df_rain.copy()
+
+
+# ============================================================
+# DATASET / COVERAGE
+# ============================================================
 coverage = (
-    df.groupby(STATION_COL)[DATE_COL]
+    df_eto.groupby("id_estacion")["fecha"]
     .agg(["min", "max", "count"])
     .reset_index()
-    .rename(columns={"min": "start_date", "max": "end_date", "count": "n_records"})
-)
-coverage["includes_2025_12_31"] = coverage["end_date"] >= pd.Timestamp("2025-12-31")
-coverage.to_csv(OUT_DIR / "coverage_by_station.csv", index=False)
-
-# quick dataset summary
-summary = pd.DataFrame({
-    "metric": ["n_rows", "n_stations", "start_date", "end_date"],
-    "value": [len(df), df[STATION_COL].nunique(), df[DATE_COL].min(), df[DATE_COL].max()]
-})
-summary.to_csv(OUT_DIR / "dataset_summary.csv", index=False)
-
-
-# =========================
-# FEATURES
-# =========================
-eto_features = [
-    "temp_max", "temp_min", "tmean", "hr_media", "viento", "rad_solar",
-    "latitud", "longitud", "altitud", "ra_mj", "sin_doy", "cos_doy", "vpd"
-]
-
-rain_features = [
-    "temp_max", "temp_min", "tmean", "hr_media", "viento", "rad_solar",
-    "latitud", "longitud", "altitud", "ra_mj", "sin_doy", "cos_doy", "vpd"
-]
-
-X_eto = df[eto_features]
-y_eto = df[ETO_COL].astype(float)
-X_rain = df[rain_features]
-y_rain = df["rain_occ"].astype(int)
-groups = df[STATION_COL]
-
-
-# =========================
-# MODELS
-# =========================
-rf_reg = RandomForestRegressor(
-    n_estimators=500,
-    random_state=RANDOM_STATE,
-    n_jobs=-1,
-    bootstrap=True,
-)
-
-lin_reg = LinearRegression()
-
-rf_clf = RandomForestClassifier(
-    n_estimators=500,
-    random_state=RANDOM_STATE,
-    n_jobs=-1,
-    bootstrap=True,
-)
-
-log_reg = LogisticRegression(
-    max_iter=2000,
-    random_state=RANDOM_STATE,
-)
-
-gkf = GroupKFold(n_splits=N_SPLITS)
-
-
-# =========================
-# LOSO ETo
-# =========================
-eto_fold_rows = []
-eto_preds_all = []
-
-for fold, (tr_idx, te_idx) in enumerate(gkf.split(X_eto, y_eto, groups=groups), start=1):
-    train = df.iloc[tr_idx].copy()
-    test = df.iloc[te_idx].copy()
-
-    station_test = test[STATION_COL].iloc[0]
-
-    # RF
-    rf_reg.fit(X_eto.iloc[tr_idx], y_eto.iloc[tr_idx])
-    pred_rf = rf_reg.predict(X_eto.iloc[te_idx])
-
-    # Linear regression
-    lin_reg.fit(X_eto.iloc[tr_idx], y_eto.iloc[tr_idx])
-    pred_lin = lin_reg.predict(X_eto.iloc[te_idx])
-
-    # Hargreaves-Samani
-    pred_hs = hargreaves_samani_eto(test)
-
-    for model_name, pred in [
-        ("RandomForest", pred_rf),
-        ("LinearRegression", pred_lin),
-        ("HargreavesSamani", pred_hs),
-    ]:
-        m = regression_metrics(y_eto.iloc[te_idx].to_numpy(), pred)
-        eto_fold_rows.append({
-            "fold": fold,
-            "station": station_test,
-            "model": model_name,
-            "n_test": len(te_idx),
-            **m,
-        })
-
-        tmp = pd.DataFrame({
-            "fold": fold,
-            "station": station_test,
-            "model": model_name,
-            "date": test[DATE_COL].to_numpy(),
-            "y_true": y_eto.iloc[te_idx].to_numpy(),
-            "y_pred": pred,
-        })
-        eto_preds_all.append(tmp)
-
-eto_fold_metrics = pd.DataFrame(eto_fold_rows)
-eto_fold_metrics.to_csv(OUT_DIR / "eto_loso_fold_metrics.csv", index=False)
-
-eto_preds_all = pd.concat(eto_preds_all, ignore_index=True)
-
-eto_pooled_rows = []
-for model_name in eto_preds_all["model"].unique():
-    sub = eto_preds_all[eto_preds_all["model"] == model_name]
-    m = regression_metrics(sub["y_true"].to_numpy(), sub["y_pred"].to_numpy())
-    eto_pooled_rows.append({
-        "model": model_name,
-        "n_total": len(sub),
-        **m,
-    })
-
-eto_pooled_metrics = pd.DataFrame(eto_pooled_rows)
-eto_pooled_metrics.to_csv(OUT_DIR / "eto_pooled_metrics.csv", index=False)
-
-
-# =========================
-# LOSO RAIN
-# =========================
-rain_fold_rows = []
-rain_preds_all = []
-
-for fold, (tr_idx, te_idx) in enumerate(gkf.split(X_rain, y_rain, groups=groups), start=1):
-    train = df.iloc[tr_idx].copy()
-    test = df.iloc[te_idx].copy()
-
-    station_test = test[STATION_COL].iloc[0]
-
-    # Random Forest
-    rf_clf.fit(X_rain.iloc[tr_idx], y_rain.iloc[tr_idx])
-    prob_rf = rf_clf.predict_proba(X_rain.iloc[te_idx])[:, 1]
-
-    # Logistic regression
-    log_reg.fit(X_rain.iloc[tr_idx], y_rain.iloc[tr_idx])
-    prob_log = log_reg.predict_proba(X_rain.iloc[te_idx])[:, 1]
-
-    # Climatology baseline = training rainy-day frequency
-    clim_prob = np.full(len(te_idx), y_rain.iloc[tr_idx].mean(), dtype=float)
-
-    # Persistence baseline using previous-day rain occurrence within test station
-    test_sorted = test.sort_values(DATE_COL).copy()
-    test_sorted["persist_prob"] = test_sorted["rain_occ"].shift(1)
-    test_sorted["persist_prob"] = test_sorted["persist_prob"].fillna(y_rain.iloc[tr_idx].mean())
-    prob_persist = test_sorted["persist_prob"].to_numpy()
-
-    ref_brier = brier_score_loss(y_rain.iloc[te_idx].to_numpy(), clim_prob)
-
-    for model_name, prob in [
-        ("RandomForest", prob_rf),
-        ("LogisticRegression", prob_log),
-        ("Climatology", clim_prob),
-        ("Persistence", prob_persist),
-    ]:
-        m = classification_metrics(
-            y_rain.iloc[te_idx].to_numpy(),
-            prob,
-            threshold=0.5,
-            ref_brier=ref_brier,
-        )
-        rain_fold_rows.append({
-            "fold": fold,
-            "station": station_test,
-            "model": model_name,
-            "n_test": len(te_idx),
-            **m,
-        })
-
-        tmp = pd.DataFrame({
-            "fold": fold,
-            "station": station_test,
-            "model": model_name,
-            "date": test_sorted[DATE_COL].to_numpy() if model_name == "Persistence" else test[DATE_COL].to_numpy(),
-            "y_true": test_sorted["rain_occ"].to_numpy() if model_name == "Persistence" else y_rain.iloc[te_idx].to_numpy(),
-            "y_prob": prob,
-        })
-        rain_preds_all.append(tmp)
-
-rain_fold_metrics = pd.DataFrame(rain_fold_rows)
-rain_fold_metrics.to_csv(OUT_DIR / "rain_loso_fold_metrics.csv", index=False)
-
-rain_preds_all = pd.concat(rain_preds_all, ignore_index=True)
-
-rain_pooled_rows = []
-for model_name in rain_preds_all["model"].unique():
-    sub = rain_preds_all[rain_preds_all["model"] == model_name]
-    ref_brier = brier_score_loss(sub["y_true"].to_numpy(), np.full(len(sub), sub["y_true"].mean()))
-    m = classification_metrics(
-        sub["y_true"].to_numpy(),
-        sub["y_prob"].to_numpy(),
-        threshold=0.5,
-        ref_brier=ref_brier,
+    .rename(
+        columns={
+            "id_estacion": "station",
+            "min": "start_date",
+            "max": "end_date",
+            "count": "n_eto",
+        }
     )
-    rain_pooled_rows.append({
-        "model": model_name,
-        "n_total": len(sub),
-        **m,
-    })
+)
 
-rain_pooled_metrics = pd.DataFrame(rain_pooled_rows)
-rain_pooled_metrics.to_csv(OUT_DIR / "rain_pooled_metrics.csv", index=False)
+coverage.to_csv(OUT_DIR / "coverage_by_station_exact_model.csv", index=False)
 
 
-# =========================
-# EXCEL REPORT
-# =========================
-with pd.ExcelWriter(OUT_DIR / "reviewer_tables.xlsx", engine="openpyxl") as writer:
-    summary.to_excel(writer, sheet_name="dataset_summary", index=False)
-    coverage.to_excel(writer, sheet_name="coverage_by_station", index=False)
-    eto_fold_metrics.to_excel(writer, sheet_name="eto_fold_metrics", index=False)
-    eto_pooled_metrics.to_excel(writer, sheet_name="eto_pooled_metrics", index=False)
-    rain_fold_metrics.to_excel(writer, sheet_name="rain_fold_metrics", index=False)
-    rain_pooled_metrics.to_excel(writer, sheet_name="rain_pooled_metrics", index=False)
+# ============================================================
+# ETo — EXACT SAME FEATURES, PIPELINE AND LOSO AS model_trainer
+# ============================================================
+X_e, y_e, _, g_e, feats = features_targets(df_eto)
+splits_e, cv_strategy_e, unique_groups_e = _splits_for_task(
+    X_e, g_e, N_SPLITS
+)
+
+eto_rows = []
+eto_pred_parts = []
+
+print("\nRunning ETo LOSO with exact model_trainer.py configuration ...")
+
+for fold, (tr_idx, te_idx) in enumerate(splits_e, start=1):
+    rfr_pipe, _ = _build_pipelines()
+
+    rfr_pipe.fit(X_e.iloc[tr_idx], y_e[tr_idx])
+    pred = rfr_pipe.predict(X_e.iloc[te_idx])
+
+    y_true = y_e[te_idx]
+    station = str(df_eto.iloc[te_idx]["id_estacion"].iloc[0])
+
+    m = regression_metrics(y_true, pred)
+    eto_rows.append(
+        {
+            "fold": fold,
+            "station": station,
+            "n": len(te_idx),
+            "R2": m["R2"],
+            "RMSE": m["RMSE"],
+            "MAE": m["MAE"],
+        }
+    )
+
+    eto_pred_parts.append(
+        pd.DataFrame(
+            {
+                "station": station,
+                "y_true": y_true,
+                "y_pred": pred,
+            }
+        )
+    )
+
+    print(
+        f"  {station}: n={len(te_idx):,}, "
+        f"R2={m['R2']:.4f}, RMSE={m['RMSE']:.4f}, MAE={m['MAE']:.4f}"
+    )
+
+eto_by_station = pd.DataFrame(eto_rows).sort_values("station")
+eto_by_station.to_csv(OUT_DIR / "eto_loso_by_station_exact_model.csv", index=False)
+
+eto_all = pd.concat(eto_pred_parts, ignore_index=True)
+eto_pooled = regression_metrics(
+    eto_all["y_true"].to_numpy(),
+    eto_all["y_pred"].to_numpy(),
+)
+
+eto_fold_mean = {
+    "R2_mean": float(eto_by_station["R2"].mean()),
+    "RMSE_mean": float(eto_by_station["RMSE"].mean()),
+    "MAE_mean": float(eto_by_station["MAE"].mean()),
+}
 
 
-# =========================
-# CONSOLE SUMMARY
-# =========================
-print("\n=== DATASET SUMMARY ===")
-print(summary)
+# ============================================================
+# RAINFALL — EXACT SAME FEATURES, PIPELINE AND LOSO AS model_trainer
+# NOTE: model_trainer.py evaluates the uncalibrated RF within LOSO;
+# isotonic calibration is used only for the final full-data saved model.
+# ============================================================
+X_c, _, y_c, g_c, _ = features_targets(df_rain_cv)
+splits_c, cv_strategy_c, unique_groups_c = _splits_for_task(
+    X_c, g_c, N_SPLITS
+)
 
-print("\n=== COVERAGE BY STATION ===")
-print(coverage)
+rain_rows = []
+rain_pred_parts = []
 
-print("\n=== ETO POOLED METRICS ===")
-print(eto_pooled_metrics.sort_values("RMSE"))
+print("\nRunning rainfall LOSO with exact model_trainer.py configuration ...")
 
-print("\n=== RAIN POOLED METRICS ===")
-print(rain_pooled_metrics.sort_values("Brier"))
+for fold, (tr_idx, te_idx) in enumerate(splits_c, start=1):
+    _, rfc_pipe = _build_pipelines()
 
-print(f"\nFiles written to: {OUT_DIR}")
+    rfc_pipe.fit(X_c.iloc[tr_idx], y_c[tr_idx])
+    prob = _proba_class_one(rfc_pipe, X_c.iloc[te_idx])
 
+    y_true = y_c[te_idx]
+    station = str(df_rain_cv.iloc[te_idx]["id_estacion"].iloc[0])
+
+    m = classification_metrics(y_true, prob)
+
+    rain_rows.append(
+        {
+            "fold": fold,
+            "station": station,
+            "n": len(te_idx),
+            "ROC_AUC": m["ROC_AUC"],
+            "PR_AUC": m["PR_AUC"],
+            "Brier": m["Brier"],
+            "F1": m["F1"],
+            "Rainy_pct": m["Rainy_pct"],
+        }
+    )
+
+    rain_pred_parts.append(
+        pd.DataFrame(
+            {
+                "station": station,
+                "y_true": y_true,
+                "y_prob": prob,
+            }
+        )
+    )
+
+    print(
+        f"  {station}: n={len(te_idx):,}, "
+        f"ROC-AUC={m['ROC_AUC']:.4f}, Brier={m['Brier']:.4f}"
+    )
+
+rain_by_station = pd.DataFrame(rain_rows).sort_values("station")
+rain_by_station.to_csv(
+    OUT_DIR / "rain_loso_by_station_exact_model.csv",
+    index=False,
+)
+
+rain_all = pd.concat(rain_pred_parts, ignore_index=True)
+rain_pooled = classification_metrics(
+    rain_all["y_true"].to_numpy(),
+    rain_all["y_prob"].to_numpy(),
+)
+
+rain_fold_mean = {
+    "ROC_AUC_mean": float(rain_by_station["ROC_AUC"].mean()),
+    "PR_AUC_mean": float(rain_by_station["PR_AUC"].mean()),
+    "Brier_mean": float(rain_by_station["Brier"].mean()),
+    "F1_mean": float(rain_by_station["F1"].mean()),
+}
+
+
+# ============================================================
+# COMBINED TABLE FOR REVIEWER / SUPPLEMENTARY MATERIAL
+# ============================================================
+combined = eto_by_station[
+    ["station", "n", "R2", "RMSE", "MAE"]
+].rename(columns={"n": "n_ETo"})
+
+rain_small = rain_by_station[
+    ["station", "n", "ROC_AUC", "Brier"]
+].rename(columns={"n": "n_rain"})
+
+combined = combined.merge(rain_small, on="station", how="outer")
+combined = combined.sort_values("station")
+
+combined.to_csv(
+    OUT_DIR / "Table_S2_station_specific_LOSO_exact_model.csv",
+    index=False,
+)
+
+
+# ============================================================
+# SUMMARY
+# ============================================================
+summary_rows = [
+    {
+        "task": "ETo_fold_mean",
+        **eto_fold_mean,
+    },
+    {
+        "task": "ETo_pooled",
+        "R2_mean": eto_pooled["R2"],
+        "RMSE_mean": eto_pooled["RMSE"],
+        "MAE_mean": eto_pooled["MAE"],
+    },
+    {
+        "task": "Rain_fold_mean",
+        **rain_fold_mean,
+    },
+    {
+        "task": "Rain_pooled",
+        "ROC_AUC_mean": rain_pooled["ROC_AUC"],
+        "PR_AUC_mean": rain_pooled["PR_AUC"],
+        "Brier_mean": rain_pooled["Brier"],
+        "F1_mean": rain_pooled["F1"],
+    },
+]
+summary = pd.DataFrame(summary_rows)
+summary.to_csv(OUT_DIR / "loso_summary_exact_model.csv", index=False)
+
+
+# ============================================================
+# EXCEL OUTPUT
+# ============================================================
+excel_path = OUT_DIR / "reviewer_station_LOSO_exact_model.xlsx"
+
+with pd.ExcelWriter(excel_path, engine="openpyxl") as writer:
+    combined.to_excel(writer, sheet_name="Table_S2", index=False)
+    eto_by_station.to_excel(writer, sheet_name="ETo_by_station", index=False)
+    rain_by_station.to_excel(writer, sheet_name="Rain_by_station", index=False)
+    summary.to_excel(writer, sheet_name="Summary", index=False)
+    coverage.to_excel(writer, sheet_name="Coverage", index=False)
+
+
+# ============================================================
+# CONSOLE REPORT
+# ============================================================
+print("\n============================================================")
+print("EXACT MODEL CONFIGURATION")
+print("============================================================")
+print("Features:")
+print(feats)
+print(f"ETo CV strategy: {cv_strategy_e}")
+print(f"Rain CV strategy: {cv_strategy_c}")
+
+print("\n=== ETo station-specific LOSO ===")
+print(eto_by_station.to_string(index=False))
+
+print("\n=== ETo arithmetic mean across station folds ===")
+print(
+    f"R2={eto_fold_mean['R2_mean']:.6f} | "
+    f"RMSE={eto_fold_mean['RMSE_mean']:.6f} | "
+    f"MAE={eto_fold_mean['MAE_mean']:.6f}"
+)
+
+print("\n=== ETo pooled LOSO ===")
+print(
+    f"R2={eto_pooled['R2']:.6f} | "
+    f"RMSE={eto_pooled['RMSE']:.6f} | "
+    f"MAE={eto_pooled['MAE']:.6f}"
+)
+
+print("\n=== Rain station-specific LOSO ===")
+print(rain_by_station.to_string(index=False))
+
+print("\n=== Rain arithmetic mean across station folds ===")
+print(
+    f"ROC-AUC={rain_fold_mean['ROC_AUC_mean']:.6f} | "
+    f"Brier={rain_fold_mean['Brier_mean']:.6f}"
+)
+
+print("\n=== Rain pooled LOSO ===")
+print(
+    f"ROC-AUC={rain_pooled['ROC_AUC']:.6f} | "
+    f"Brier={rain_pooled['Brier']:.6f}"
+)
+
+print("\nFiles written to:")
+print(OUT_DIR)
+print("\nMain reviewer table:")
+print(combined.to_string(index=False))
