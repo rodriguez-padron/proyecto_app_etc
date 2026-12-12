@@ -7,12 +7,6 @@ https://orcid.org/0000-0002-5308-6827
 Alexandre Swarowsky
 Universidade Federal de Santa Maria (UFSM)
 
-Este README ya queda **alineado con el manuscrito y con el código actual**: ETo es el target del RF, ETc queda reservado para `Kc × ETo`, y el umbral de lluvia es ≥1 mm.
-
-Un detalle: en tu código la columna sigue llamándose `etc_penman`; **yo no tocaría eso ahora**, porque cambiar el nombre internamente podría romper muchas dependencias. La explicación del README resuelve perfectamente esa nomenclatura sin alterar la aplicación.
-
-Con esto, **README listo ✅**. El siguiente paso ya es subir el repositorio privado a GitHub.
-
 # Hydroinformatics framework for evapotranspiration and irrigation support
 
 This repository contains the computational workflow associated with the study:
